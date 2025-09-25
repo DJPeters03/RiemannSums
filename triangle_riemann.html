@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triangle Riemann Sum Approximation</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      margin: 20px;
+    }
+    h2 {
+      margin-top: 0;
+    }
+    #canvas {
+      border: 1px solid #333;
+      cursor: crosshair;
+      display: block;
+      margin-bottom: 10px;
+    }
+    #info {
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    #controls {
+      margin-top: 10px;
+    }
+    #reset {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <h2>Triangle Area Approximation with Riemann Sums</h2>
+  <p id="instructions">Click three times on the canvas to define a triangle. After the third click the approximation will begin.</p>
+  <canvas id="canvas" width="800" height="600"></canvas>
+  <div id="info"></div>
+  <div id="controls">
+    <button id="reset">Reset</button>
+  </div>
+
+  <script>
+    (function() {
+      const canvas = document.getElementById('canvas');
+      const ctx = canvas.getContext('2d');
+      const points = [];
+      let triangles = []; // small triangles used in approximation
+      let triangleAreas = []; // corresponding areas of small triangles
+      let actualArea = 0;
+      let approxArea = 0;
+      let addedTriangles = 0;
+      let animationId = null;
+
+      const instructions = document.getElementById('instructions');
+      const info = document.getElementById('info');
+      const resetBtn = document.getElementById('reset');
+
+      // Draw a small circle to mark a point
+      function drawPoint(pt) {
+        ctx.fillStyle = '#c00';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+
+      // Draw a line between two points
+      function drawLine(p1, p2, color = '#000', lineWidth = 2) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+
+      // Draw the main triangle outline
+      function drawMainTriangle() {
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        ctx.lineTo(points[1].x, points[1].y);
+        ctx.lineTo(points[2].x, points[2].y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      // Compute area of triangle given three vertices
+      function triangleArea(a, b, c) {
+        return Math.abs(
+          (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y)) / 2
+        );
+      }
+
+      // Compute sign for point-in-triangle test
+      function sign(p1, p2, p3) {
+        return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+      }
+
+      // Check if point p is inside triangle (v1, v2, v3)
+      function pointInTriangle(p, v1, v2, v3) {
+        const d1 = sign(p, v1, v2);
+        const d2 = sign(p, v2, v3);
+        const d3 = sign(p, v3, v1);
+        const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+        const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+        return !(hasNeg && hasPos);
+      }
+
+      // Clear everything and reset state
+      function reset() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        points.length = 0;
+        triangles = [];
+        triangleAreas = [];
+        actualArea = 0;
+        approxArea = 0;
+        addedTriangles = 0;
+        if (animationId) cancelAnimationFrame(animationId);
+        animationId = null;
+        instructions.textContent =
+          'Click three times on the canvas to define a triangle. After the third click the approximation will begin.';
+        info.textContent = '';
+      }
+
+      // Generate small triangles within the main triangle for approximation
+      function generateSmallTriangles() {
+        // Compute bounding box of the main triangle
+        const xs = points.map((p) => p.x);
+        const ys = points.map((p) => p.y);
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        const minY = Math.min(...ys);
+        const maxY = Math.max(...ys);
+
+        // We'll use a grid to generate small triangles. Choose a fairly fine grid
+        // so that there are plenty of small triangles inside the main triangle.
+        // We'll break out once we collect enough small triangles.
+        const resolution = 100; // number of divisions along each axis
+        const cellWidth = (maxX - minX) / resolution;
+        const cellHeight = (maxY - minY) / resolution;
+
+        const smallTris = [];
+        const smallAreas = [];
+
+        // Loop through grid cells
+        for (let i = 0; i < resolution; i++) {
+          const x0 = minX + i * cellWidth;
+          const x1 = x0 + cellWidth;
+          for (let j = 0; j < resolution; j++) {
+            const y0 = minY + j * cellHeight;
+            const y1 = y0 + cellHeight;
+            // Define four corners of the cell
+            const p00 = { x: x0, y: y0 };
+            const p10 = { x: x1, y: y0 };
+            const p01 = { x: x0, y: y1 };
+            const p11 = { x: x1, y: y1 };
+            // Two triangles in the cell: [p00, p10, p11] and [p00, p11, p01]
+            const tri1 = [p00, p10, p11];
+            const tri2 = [p00, p11, p01];
+            // Use centroid to test if triangle is inside main triangle
+            const centroid1 = {
+              x: (tri1[0].x + tri1[1].x + tri1[2].x) / 3,
+              y: (tri1[0].y + tri1[1].y + tri1[2].y) / 3,
+            };
+            if (
+              pointInTriangle(centroid1, points[0], points[1], points[2])
+            ) {
+              smallTris.push(tri1);
+              smallAreas.push(triangleArea(tri1[0], tri1[1], tri1[2]));
+            }
+            const centroid2 = {
+              x: (tri2[0].x + tri2[1].x + tri2[2].x) / 3,
+              y: (tri2[0].y + tri2[1].y + tri2[2].y) / 3,
+            };
+            if (
+              pointInTriangle(centroid2, points[0], points[1], points[2])
+            ) {
+              smallTris.push(tri2);
+              smallAreas.push(triangleArea(tri2[0], tri2[1], tri2[2]));
+            }
+            // Stop early if we have collected enough triangles (more than 2000)
+            if (smallTris.length > 2000) {
+              break;
+            }
+          }
+          if (smallTris.length > 2000) {
+            break;
+          }
+        }
+        // Sort the triangles by area descending so that larger triangles fill first
+        const sortedIndices = smallAreas
+          .map((area, idx) => ({ area, idx }))
+          .sort((a, b) => b.area - a.area);
+        triangles = [];
+        triangleAreas = [];
+        for (let i = 0; i < sortedIndices.length; i++) {
+          triangles.push(smallTris[sortedIndices[i].idx]);
+          triangleAreas.push(sortedIndices[i].area);
+        }
+      }
+
+      // Draw a small triangle using the context
+      function drawSmallTriangle(tri, color) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(tri[0].x, tri[0].y);
+        ctx.lineTo(tri[1].x, tri[1].y);
+        ctx.lineTo(tri[2].x, tri[2].y);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Start drawing the approximating triangles one by one
+      function startApproximation() {
+        // Compute actual area
+        actualArea = triangleArea(points[0], points[1], points[2]);
+        // Display initial info
+        info.textContent = `Triangles drawn: 0 | Approximate area: 0 | Actual area: ${actualArea.toFixed(
+          2
+        )}`;
+        // Generate small triangles for approximation
+        generateSmallTriangles();
+        approxArea = 0;
+        addedTriangles = 0;
+        // Begin animation
+        drawNextTriangle();
+      }
+
+      // Recursively draw triangles with a delay
+      function drawNextTriangle() {
+        // Stop when we run out of triangles or reach 999
+        if (
+          addedTriangles >= triangles.length ||
+          addedTriangles >= 999
+        ) {
+          // Final update to info
+          const diff = actualArea - approxArea;
+          info.textContent = `Triangles drawn: ${addedTriangles} | Approximate area: ${approxArea.toFixed(
+            2
+          )} | Actual area: ${actualArea.toFixed(
+            2
+          )} | Difference: ${diff.toFixed(2)}`;
+          return;
+        }
+        const tri = triangles[addedTriangles];
+        const area = triangleAreas[addedTriangles];
+        approxArea += area;
+        // Choose a color that fades as more triangles are added
+        // We'll use a semi-transparent blue; later triangles will be lighter
+        const alpha = 0.5 + 0.5 * (1 - addedTriangles / 999);
+        const color = `rgba(0, 128, 255, ${alpha.toFixed(3)})`;
+        drawSmallTriangle(tri, color);
+        addedTriangles++;
+        // Update info display
+        const diff = actualArea - approxArea;
+        info.textContent = `Triangles drawn: ${addedTriangles} | Approximate area: ${approxArea.toFixed(
+          2
+        )} | Actual area: ${actualArea.toFixed(
+          2
+        )} | Difference: ${diff.toFixed(2)}`;
+        // Schedule next triangle
+        setTimeout(drawNextTriangle, 30);
+      }
+
+      // Canvas click handler
+      canvas.addEventListener('click', (event) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        if (points.length < 3) {
+          const pt = { x, y };
+          points.push(pt);
+          drawPoint(pt);
+          if (points.length === 2) {
+            // draw line between first two points
+            drawLine(points[0], points[1]);
+          } else if (points.length === 3) {
+            // draw final side and compute area
+            drawLine(points[1], points[2]);
+            drawLine(points[2], points[0]);
+            // Start approximation after small delay to allow user to see triangle
+            instructions.textContent =
+              'Computing approximation... please wait as triangles fill in.';
+            // Slight delay before starting the fill
+            setTimeout(startApproximation, 500);
+          }
+        }
+      });
+
+      // Reset button handler
+      resetBtn.addEventListener('click', () => {
+        reset();
+      });
+
+      // Initialize state on page load
+      reset();
+    })();
+  </script>
+</body>
+</html>

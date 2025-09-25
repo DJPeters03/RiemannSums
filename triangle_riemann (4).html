@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Triangle Riemann Sum Approximation</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      margin: 20px;
+    }
+    h2 {
+      margin-top: 0;
+    }
+    #canvas {
+      border: 1px solid #333;
+      cursor: crosshair;
+      display: block;
+      margin-bottom: 10px;
+    }
+    #info {
+      margin-top: 10px;
+      font-size: 14px;
+    }
+    #controls {
+      margin-top: 10px;
+    }
+    #reset {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <h2>Triangle Area Approximation with Riemann Sums</h2>
+  <p id="instructions">
+    Click three times on the canvas to define a triangle. After the third click
+    the program will approximate its area using an "upper" Riemann sum. A single
+    large rectangle covering the triangle will be drawn first, followed by a
+    sequence of progressively thinner rectangles. As the number of slices grows
+    (1, 3, 5, …), the total area of these rectangles decreases and approaches
+    the true area of the triangle. The animation continues until the
+    approximate area is within 0.1% of the exact area (99.9% accurate).
+  </p>
+  <canvas id="canvas" width="800" height="600"></canvas>
+  <div id="info"></div>
+  <div id="controls">
+    <button id="reset">Reset</button>
+  </div>
+
+  <script>
+    (function() {
+      const canvas = document.getElementById('canvas');
+      const ctx = canvas.getContext('2d');
+      const points = [];
+      // Variables to track the approximation process
+      // 'points' will store the three user-defined vertices of the triangle
+      // 'actualArea' holds the true area of the triangle
+      // 'approxArea' holds the current Riemann sum approximation of the area
+      // 'currentN' tracks the number of rectangles used in the current approximation.  It starts at
+      // 1 (one rectangle covering the bounding box) and increases by two each iteration to keep
+      // the slices odd-numbered.  This allows the approximation to continue until a desired
+      // accuracy is reached without imposing an arbitrary upper limit.
+      // 'timerId' stores the identifier returned by setTimeout so it can be canceled on reset
+      let actualArea = 0;
+      let approxArea = 0;
+      // We no longer precompute a list of rectangle counts. Instead, we maintain
+      // a counter for the current number of rectangles (odd values only). This allows
+      // the approximation to continue indefinitely until a desired accuracy is reached.
+      let currentN = 1;
+      let timerId = null;
+      // Variables to store bounding rectangle of the user's triangle
+      let boundingMinX = 0;
+      let boundingMaxX = 0;
+      let boundingMinY = 0;
+      let boundingMaxY = 0;
+
+      const instructions = document.getElementById('instructions');
+      const info = document.getElementById('info');
+      const resetBtn = document.getElementById('reset');
+
+      // Draw a small circle to mark a point
+      function drawPoint(pt) {
+        ctx.fillStyle = '#c00';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+
+      // Draw a line between two points
+      function drawLine(p1, p2, color = '#000', lineWidth = 2) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+
+      // Draw the main triangle outline
+      function drawMainTriangle() {
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        ctx.lineTo(points[1].x, points[1].y);
+        ctx.lineTo(points[2].x, points[2].y);
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      // Compute area of triangle given three vertices
+      function triangleArea(a, b, c) {
+        return Math.abs(
+          (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y)) / 2
+        );
+      }
+
+      // Compute sign for point-in-triangle test
+      function sign(p1, p2, p3) {
+        return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+      }
+
+      // Check if point p is inside triangle (v1, v2, v3)
+      function pointInTriangle(p, v1, v2, v3) {
+        const d1 = sign(p, v1, v2);
+        const d2 = sign(p, v2, v3);
+        const d3 = sign(p, v3, v1);
+        const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+        const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+        return !(hasNeg && hasPos);
+      }
+
+      // Clear everything and reset state
+      function reset() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        points.length = 0;
+        actualArea = 0;
+        approxArea = 0;
+        // Reset the rectangle counter to start from one slice on the next approximation
+        currentN = 1;
+        boundingMinX = 0;
+        boundingMaxX = 0;
+        boundingMinY = 0;
+        boundingMaxY = 0;
+        // Cancel any ongoing animation
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        instructions.textContent =
+          'Click three times on the canvas to define a triangle. After the third click, a single large rectangle covering the triangle will be drawn. This rectangle will then be subdivided into more and more slices (1, 3, 5, …), each slice taking the maximum height of the triangle on its interval. The slices continue to refine until the approximation is within 0.1% of the exact area.';
+        info.textContent = '';
+      }
+
+      // Compute the y-range (lower and upper) of the user's triangle along a vertical line at position x.
+      // This helper is used to determine the height of each rectangle in the Riemann sum approximation.
+      function getYRange(x) {
+        const ys = [];
+        // Loop over the three edges of the triangle
+        for (let i = 0; i < 3; i++) {
+          const p1 = points[i];
+          const p2 = points[(i + 1) % 3];
+          // If the edge is vertical
+          if (p1.x === p2.x) {
+            // If x coincides with the vertical edge, use both y-coordinates
+            if (x === p1.x) {
+              ys.push(p1.y);
+              ys.push(p2.y);
+            }
+          } else {
+            // Check if x lies between the x-coordinates of the edge
+            const xMin = Math.min(p1.x, p2.x);
+            const xMax = Math.max(p1.x, p2.x);
+            if (x >= xMin && x <= xMax) {
+              const t = (x - p1.x) / (p2.x - p1.x);
+              const y = p1.y + t * (p2.y - p1.y);
+              ys.push(y);
+            }
+          }
+        }
+        if (ys.length >= 2) {
+          const lower = Math.min(...ys);
+          const upper = Math.max(...ys);
+          return { lower: lower, upper: upper };
+        }
+        // If no intersections are found (strip outside the triangle), return the full bounding vertical span
+        return { lower: boundingMinY, upper: boundingMaxY };
+      }
+
+      // Draw rectangles for a given number of slices 'n' and accumulate their area into approxArea.
+      // Each slice uses the maximum vertical extent of the triangle on that subinterval (an upper Riemann sum).
+      function drawRectangles(n) {
+        approxArea = 0;
+        const dx = (boundingMaxX - boundingMinX) / n;
+        for (let i = 0; i < n; i++) {
+          const xStart = boundingMinX + i * dx;
+          const xEnd = xStart + dx;
+          // Compute the vertical extent (height) at the left and right boundaries
+          const startRange = getYRange(xStart);
+          const endRange = getYRange(xEnd);
+          const heightStart = startRange.upper - startRange.lower;
+          const heightEnd = endRange.upper - endRange.lower;
+          // The rectangle height is the maximum of the two extents (upper Riemann sum)
+          const rectHeight = Math.max(heightStart, heightEnd);
+          // Determine the lowest starting point within this slice so that the rectangles align with the triangle
+          const yStart = Math.min(startRange.lower, endRange.lower);
+          // Accumulate the area for this rectangle
+          approxArea += rectHeight * dx;
+          // Draw the rectangle starting at the lower edge of the triangle on this slice
+          ctx.fillStyle = 'rgba(0, 128, 255, 0.3)';
+          ctx.fillRect(xStart, yStart, dx, rectHeight);
+        }
+      }
+
+      // Draw the next approximation using the current rectangle count
+      function drawNextApproximation() {
+        // Determine the number of rectangles for this iteration
+        const n = currentN;
+        // Clear the canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        // Optional: fill the background with white to reset any previous drawings
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        // Draw a faint border around the bounding rectangle to illustrate its extent
+        ctx.strokeStyle = 'rgba(150, 150, 150, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(
+          boundingMinX,
+          boundingMinY,
+          boundingMaxX - boundingMinX,
+          boundingMaxY - boundingMinY
+        );
+        // Draw the Riemann sum rectangles for this step
+        drawRectangles(n);
+        // Draw the main triangle outline on top of the rectangles
+        drawMainTriangle();
+        // Update the information display
+        const diff = approxArea - actualArea;
+        info.textContent = `Rectangles: ${n} | Approximate area: ${approxArea.toFixed(
+          2
+        )} | Actual area: ${actualArea.toFixed(
+          2
+        )} | Difference: ${diff.toFixed(2)}`;
+        // Increment the number of rectangles for the next iteration
+        currentN += 2;
+        // Determine whether we've reached a sufficiently accurate approximation.
+        // Compute the relative error between the current approximation and the actual area.
+        const errorRatio = Math.abs(approxArea - actualArea) / actualArea;
+        // Stop the animation if the relative error is below 0.001 (0.1%)
+        if (errorRatio <= 0.001) {
+          return;
+        }
+        // Choose delay: start slightly faster, then double the speed (halve the delay) after ~100 rectangles
+        let delay;
+        if (n >= 101) {
+          // After roughly 100 rectangles, speed up: use 50ms delay
+          delay = 50;
+        } else {
+          // Initial portion: slightly faster than before
+          delay = 100;
+        }
+        timerId = setTimeout(drawNextApproximation, delay);
+      }
+
+
+
+      // Start drawing the approximating triangles one by one
+      // Start the approximation by creating a bounding triangle and progressively removing
+      // triangles that lie outside the main triangle. The initial approximation uses a
+      // single large triangle covering the main triangle. Then small triangles are
+      // removed one by one until either 999 are removed or the approximation matches
+      // the actual area.
+      function startApproximation() {
+        // Compute the actual area of the user's triangle
+        actualArea = triangleArea(points[0], points[1], points[2]);
+        // Compute the bounding rectangle of the main triangle
+        const xs = points.map((p) => p.x);
+        const ys = points.map((p) => p.y);
+        boundingMinX = Math.min(...xs);
+        boundingMaxX = Math.max(...xs);
+        boundingMinY = Math.min(...ys);
+        boundingMaxY = Math.max(...ys);
+        // Initialise the rectangle counter.  Start with one slice and increase by two each
+        // iteration.  There is no predetermined upper limit: the approximation will
+        // terminate automatically once the relative error drops below the specified
+        // threshold (0.1%).
+        currentN = 1;
+        // Begin the rectangle-based approximation
+        drawNextApproximation();
+      }
+
+
+      // Canvas click handler
+      canvas.addEventListener('click', (event) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        if (points.length < 3) {
+          const pt = { x, y };
+          points.push(pt);
+          drawPoint(pt);
+          if (points.length === 2) {
+            // draw line between first two points
+            drawLine(points[0], points[1]);
+          } else if (points.length === 3) {
+            // draw final side and compute area
+            drawLine(points[1], points[2]);
+            drawLine(points[2], points[0]);
+            // Start approximation after small delay to allow user to see triangle
+            instructions.textContent =
+              'Computing approximation... please wait as rectangles refine the estimate.';
+            // Slight delay before starting the fill
+            setTimeout(startApproximation, 500);
+          }
+        }
+      });
+
+      // Reset button handler
+      resetBtn.addEventListener('click', () => {
+        reset();
+      });
+
+      // Initialize state on page load
+      reset();
+    })();
+  </script>
+</body>
+</html>
